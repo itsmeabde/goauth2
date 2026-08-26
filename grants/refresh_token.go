@@ -104,7 +104,9 @@ func (g *RefreshTokenGrant) HandleToken(ctx context.Context, req *TokenRequest) 
 		}
 
 		// Revoke old refresh token
-		_ = g.store.RevokeRefreshToken(ctx, req.RefreshToken)
+		if err := g.store.RevokeRefreshToken(ctx, req.RefreshToken); err != nil {
+			return nil, goauth2.ErrServerError.WithDescription("failed to revoke old refresh token")
+		}
 
 		finalRefreshToken = newRefreshToken
 

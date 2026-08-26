@@ -357,3 +357,51 @@ func TestRefreshToken_UnauthorizedGrantType(t *testing.T) {
 	}
 }
 
+type failingRevokeStore struct {
+	storage.Store
+}
+
+func (f *failingRevokeStore) RevokeRefreshToken(ctx context.Context, refreshToken string) error {
+	return errors.New("database failure")
+}
+
+func TestRefreshToken_RevocationFailure(t *testing.T) {
+	ctx := context.Background()
+	memStore, tokenGen := setupRefreshTokenTest()
+
+	client := &storage.Client{
+		ID:         "client-1",
+		Secret:     "secret",
+		GrantTypes: []string{"refresh_token"},
+		Scopes:     []string{"read"},
+	}
+	_ = memStore.SaveClient(ctx, client)
+
+	initialToken := &storage.Token{
+		AccessTokenID:    "access-1",
+		RefreshToken:     "refresh-1",
+		ClientID:         "client-1",
+		UserID:           "user-1",
+		Scope:            "read",
+		RefreshExpiresAt: time.Now().Add(24 * time.Hour),
+	}
+	_ = memStore.SaveToken(ctx, initialToken)
+
+	store := &failingRevokeStore{Store: memStore}
+	handler := grants.NewRefreshToken(store, tokenGen, 1*time.Hour, 24*time.Hour, true)
+
+	req := &grants.TokenRequest{
+		GrantType:    "refresh_token",
+		ClientID:     "client-1",
+		ClientSecret: "secret",
+		RefreshToken: "refresh-1",
+	}
+
+	_, err := handler.HandleToken(ctx, req)
+	var oauthErr *goauth2.OAuthError
+	if !errors.As(err, &oauthErr) || oauthErr.Err != goauth2.ErrServerError.Err {
+		t.Fatalf("expected server_error on revocation failure, got %v", err)
+	}
+}
+
+
