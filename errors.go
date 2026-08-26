@@ -43,13 +43,18 @@ func (e *OAuthError) WithURI(uri string) *OAuthError {
 	}
 }
 
-// WriteJSON writes the OAuthError as an RFC 6749 JSON response.
-func (e *OAuthError) WriteJSON(w http.ResponseWriter) {
+// writeJSON writes a JSON response with standard OAuth 2.0 headers.
+func writeJSON(w http.ResponseWriter, statusCode int, v any) {
 	w.Header().Set("Content-Type", "application/json;charset=UTF-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	w.WriteHeader(e.StatusCode)
-	_ = json.NewEncoder(w).Encode(e)
+	w.WriteHeader(statusCode)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// WriteJSON writes the OAuthError as an RFC 6749 JSON response.
+func (e *OAuthError) WriteJSON(w http.ResponseWriter) {
+	writeJSON(w, e.StatusCode, e)
 }
 
 // Predefined RFC 6749 OAuth2 standard errors.
@@ -72,6 +77,9 @@ type jsonErrorWriter interface {
 // WriteError inspects err: if it is an *OAuthError (or wraps one), it writes it directly.
 // Otherwise, it wraps err as an ErrServerError with the error's message as description.
 func WriteError(w http.ResponseWriter, err error) {
+	if err == nil {
+		return
+	}
 	var oauthErr *OAuthError
 	if errors.As(err, &oauthErr) {
 		oauthErr.WriteJSON(w)

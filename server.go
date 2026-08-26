@@ -3,7 +3,6 @@ package goauth2
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -309,11 +308,7 @@ func (s *Server) HandleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json;charset=UTF-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Pragma", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(resp)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // IntrospectionResponse represents the response body for RFC 7662 token introspection.
@@ -365,11 +360,7 @@ func (s *Server) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeInactive := func() {
-		w.Header().Set("Content-Type", "application/json;charset=UTF-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(IntrospectionResponse{Active: false})
+		writeJSON(w, http.StatusOK, IntrospectionResponse{Active: false})
 	}
 
 	tokenTypeHint := r.FormValue("token_type_hint")
@@ -412,11 +403,7 @@ func (s *Server) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 				resp.Aud = claims.Audience[0]
 			}
 
-			w.Header().Set("Content-Type", "application/json;charset=UTF-8")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Pragma", "no-cache")
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(resp)
+			writeJSON(w, http.StatusOK, resp)
 			return
 		}
 	}
@@ -465,11 +452,7 @@ func (s *Server) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 			Exp:       storedToken.RefreshExpiresAt.Unix(),
 			Iat:       storedToken.CreatedAt.Unix(),
 		}
-		w.Header().Set("Content-Type", "application/json;charset=UTF-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(resp)
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 
@@ -487,11 +470,7 @@ func (s *Server) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 		Exp:       storedToken.AccessExpiresAt.Unix(),
 		Iat:       storedToken.CreatedAt.Unix(),
 	}
-	w.Header().Set("Content-Type", "application/json;charset=UTF-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Pragma", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(resp)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // HandleRevoke handles the token revocation endpoint (/oauth/revoke) according to RFC 7009.

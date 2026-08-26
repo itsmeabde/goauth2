@@ -540,3 +540,90 @@ func TestAuthCode_UnauthorizedGrantType(t *testing.T) {
 	}
 }
 
+func TestAuthCode_PKCE_DefaultPlain_WhenMethodOmitted_Success(t *testing.T) {
+	ctx := context.Background()
+	store, tokenGen := setupAuthCodeTest()
+
+	client := &storage.Client{
+		ID:           "client-default-plain",
+		Secret:       "secret",
+		RedirectURIs: []string{"https://example.com/cb"},
+		GrantTypes:   []string{"authorization_code"},
+	}
+	_ = store.SaveClient(ctx, client)
+
+	code := &storage.AuthCode{
+		Code:                "default-plain-code",
+		ClientID:            "client-default-plain",
+		UserID:              "user-default-plain",
+		RedirectURI:         "https://example.com/cb",
+		Scope:               "read",
+		CodeChallenge:       "my-plain-verifier-12345",
+		CodeChallengeMethod: "", // Omitted method -> defaults to "plain" per RFC 7636 §4.3
+		ExpiresAt:           time.Now().Add(5 * time.Minute),
+		CreatedAt:           time.Now(),
+	}
+	_ = store.SaveAuthCode(ctx, code)
+
+	handler := grants.NewAuthorizationCode(store, tokenGen, 1*time.Hour, 24*time.Hour)
+
+	req := &grants.TokenRequest{
+		GrantType:    "authorization_code",
+		ClientID:     "client-default-plain",
+		ClientSecret: "secret",
+		Code:         "default-plain-code",
+		RedirectURI:  "https://example.com/cb",
+		CodeVerifier: "my-plain-verifier-12345",
+	}
+
+	resp, err := handler.HandleToken(ctx, req)
+	if err != nil {
+		t.Fatalf("unexpected error when method is omitted: %v", err)
+	}
+	if resp.AccessToken == "" {
+		t.Fatal("expected access token")
+	}
+}
+
+func TestAuthCode_PKCE_DefaultPlain_WhenMethodOmitted_Mismatch(t *testing.T) {
+	ctx := context.Background()
+	store, tokenGen := setupAuthCodeTest()
+
+	client := &storage.Client{
+		ID:           "client-default-plain-2",
+		Secret:       "secret",
+		RedirectURIs: []string{"https://example.com/cb"},
+		GrantTypes:   []string{"authorization_code"},
+	}
+	_ = store.SaveClient(ctx, client)
+
+	code := &storage.AuthCode{
+		Code:                "default-plain-code-2",
+		ClientID:            "client-default-plain-2",
+		UserID:              "user-default-plain-2",
+		RedirectURI:         "https://example.com/cb",
+		CodeChallenge:       "correct-plain-challenge",
+		CodeChallengeMethod: "", // Omitted method -> defaults to "plain"
+		ExpiresAt:           time.Now().Add(5 * time.Minute),
+	}
+	_ = store.SaveAuthCode(ctx, code)
+
+	handler := grants.NewAuthorizationCode(store, tokenGen, 1*time.Hour, 24*time.Hour)
+
+	req := &grants.TokenRequest{
+		GrantType:    "authorization_code",
+		ClientID:     "client-default-plain-2",
+		ClientSecret: "secret",
+		Code:         "default-plain-code-2",
+		RedirectURI:  "https://example.com/cb",
+		CodeVerifier: "wrong-plain-verifier",
+	}
+
+	_, err := handler.HandleToken(ctx, req)
+	var oauthErr *goauth2.OAuthError
+	if !errors.As(err, &oauthErr) || oauthErr.Err != goauth2.ErrInvalidGrant.Err {
+		t.Fatalf("expected invalid_grant error for mismatched verifier when method omitted, got %v", err)
+	}
+}
+
+

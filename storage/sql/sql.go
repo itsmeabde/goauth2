@@ -63,17 +63,140 @@ func (s *SQLStore) AutoMigrate(ctx context.Context) error {
 		return fmt.Errorf("storage/sql: failed to read migration file: %w", err)
 	}
 
-	statements := strings.Split(string(content), ";")
+	statements := SplitSQLStatements(string(content))
 	for _, stmt := range statements {
-		stmt = strings.TrimSpace(stmt)
-		if stmt == "" {
-			continue
-		}
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("storage/sql: failed to execute migration statement: %w", err)
 		}
 	}
 	return nil
+}
+
+// SplitSQLStatements splits a multi-statement SQL script into individual executable statements.
+// It properly parses SQL statements by ignoring comments (-- line comments and /* */ block comments)
+// and semicolons enclosed within single-quoted string literals ('...') or double-quoted identifiers ("...").
+func SplitSQLStatements(script string) []string {
+	var statements []string
+	var current strings.Builder
+
+	inSingleQuote := false
+	inDoubleQuote := false
+	inLineComment := false
+	inBlockComment := false
+
+	runes := []rune(script)
+	n := len(runes)
+
+	for i := 0; i < n; i++ {
+		r := runes[i]
+		var next rune
+		if i+1 < n {
+			next = runes[i+1]
+		}
+
+		// Handle active line comment (-- ...)
+		if inLineComment {
+			if r == '\n' {
+				inLineComment = false
+				current.WriteRune(r)
+			}
+			continue
+		}
+
+		// Handle active block comment (/* ... */)
+		if inBlockComment {
+			if r == '*' && next == '/' {
+				inBlockComment = false
+				i++ // skip '/'
+			}
+			continue
+		}
+
+		// Check start of comments when not in a quoted string/identifier
+		if !inSingleQuote && !inDoubleQuote {
+			if r == '-' && next == '-' {
+				inLineComment = true
+				i++ // skip second '-'
+				continue
+			}
+			if r == '/' && next == '*' {
+				inBlockComment = true
+				i++ // skip '*'
+				continue
+			}
+		}
+
+		// Handle single-quote string literal ('...')
+		if inSingleQuote {
+			if r == '\\' && next != 0 {
+				current.WriteRune(r)
+				current.WriteRune(next)
+				i++
+				continue
+			}
+			if r == '\'' {
+				if next == '\'' {
+					current.WriteRune(r)
+					current.WriteRune(next)
+					i++
+					continue
+				}
+				inSingleQuote = false
+			}
+			current.WriteRune(r)
+			continue
+		}
+
+		// Handle double-quote identifier ("...")
+		if inDoubleQuote {
+			if r == '\\' && next != 0 {
+				current.WriteRune(r)
+				current.WriteRune(next)
+				i++
+				continue
+			}
+			if r == '"' {
+				if next == '"' {
+					current.WriteRune(r)
+					current.WriteRune(next)
+					i++
+					continue
+				}
+				inDoubleQuote = false
+			}
+			current.WriteRune(r)
+			continue
+		}
+
+		// Outside quotes and comments:
+		if r == '\'' {
+			inSingleQuote = true
+			current.WriteRune(r)
+			continue
+		}
+		if r == '"' {
+			inDoubleQuote = true
+			current.WriteRune(r)
+			continue
+		}
+		if r == ';' {
+			stmt := strings.TrimSpace(current.String())
+			if stmt != "" {
+				statements = append(statements, stmt)
+			}
+			current.Reset()
+			continue
+		}
+
+		current.WriteRune(r)
+	}
+
+	stmt := strings.TrimSpace(current.String())
+	if stmt != "" {
+		statements = append(statements, stmt)
+	}
+
+	return statements
 }
 
 // SaveClient stores or updates an OAuth 2.0 client.

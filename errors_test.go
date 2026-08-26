@@ -187,3 +187,19 @@ func TestWriteError_WrappedOAuthError(t *testing.T) {
 		t.Errorf("expected error_description 'code expired', got %s", body["error_description"])
 	}
 }
+
+func TestWriteError_NilError(t *testing.T) {
+	rec := httptest.NewRecorder()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("WriteError(rec, nil) panicked: %v", r)
+		}
+	}()
+
+	goauth2.WriteError(rec, nil)
+
+	if rec.Body.Len() > 0 {
+		t.Errorf("expected empty body for nil error, got %q", rec.Body.String())
+	}
+}
+

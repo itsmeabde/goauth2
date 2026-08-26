@@ -145,15 +145,15 @@ func (g *AuthorizationCodeGrant) HandleToken(ctx context.Context, req *TokenRequ
 // verifyPKCE checks the code_verifier against the code_challenge using the specified method.
 func verifyPKCE(verifier, challenge, method string) error {
 	switch method {
-	case "S256", "":
-		h := sha256.Sum256([]byte(verifier))
-		computed := base64.RawURLEncoding.EncodeToString(h[:])
-		if subtle.ConstantTimeCompare([]byte(computed), []byte(challenge)) != 1 {
+	case "plain", "":
+		if subtle.ConstantTimeCompare([]byte(verifier), []byte(challenge)) != 1 {
 			return ErrInvalidGrant.WithDescription("invalid code_verifier")
 		}
 		return nil
-	case "plain":
-		if subtle.ConstantTimeCompare([]byte(verifier), []byte(challenge)) != 1 {
+	case "S256":
+		h := sha256.Sum256([]byte(verifier))
+		computed := base64.RawURLEncoding.EncodeToString(h[:])
+		if subtle.ConstantTimeCompare([]byte(computed), []byte(challenge)) != 1 {
 			return ErrInvalidGrant.WithDescription("invalid code_verifier")
 		}
 		return nil

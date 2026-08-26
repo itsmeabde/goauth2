@@ -385,3 +385,116 @@ func TestSQLStore_ConcurrentAuthCodeConsumption(t *testing.T) {
 		t.Errorf("expected %d not found errors, got %d", concurrency-1, notFoundCount)
 	}
 }
+
+func TestSplitSQLStatements(t *testing.T) {
+	t.Run("basic statements", func(t *testing.T) {
+		sql := "CREATE TABLE a (id INT); CREATE TABLE b (id INT);"
+		stmts := sqlstorage.SplitSQLStatements(sql)
+		if len(stmts) != 2 {
+			t.Fatalf("expected 2 statements, got %d: %v", len(stmts), stmts)
+		}
+		if stmts[0] != "CREATE TABLE a (id INT)" || stmts[1] != "CREATE TABLE b (id INT)" {
+			t.Errorf("unexpected statements: %v", stmts)
+		}
+	})
+
+	t.Run("semicolon in single-quoted string", func(t *testing.T) {
+		sql := "INSERT INTO t (col) VALUES ('val;with;semicolons'); SELECT 1;"
+		stmts := sqlstorage.SplitSQLStatements(sql)
+		if len(stmts) != 2 {
+			t.Fatalf("expected 2 statements, got %d: %v", len(stmts), stmts)
+		}
+		if stmts[0] != "INSERT INTO t (col) VALUES ('val;with;semicolons')" {
+			t.Errorf("unexpected statement 0: %q", stmts[0])
+		}
+		if stmts[1] != "SELECT 1" {
+			t.Errorf("unexpected statement 1: %q", stmts[1])
+		}
+	})
+
+	t.Run("escaped single quotes in string", func(t *testing.T) {
+		sql := "INSERT INTO t (col) VALUES ('it''s;a;test'); INSERT INTO t2 VALUES ('another;''quote;test');"
+		stmts := sqlstorage.SplitSQLStatements(sql)
+		if len(stmts) != 2 {
+			t.Fatalf("expected 2 statements, got %d: %v", len(stmts), stmts)
+		}
+		if stmts[0] != "INSERT INTO t (col) VALUES ('it''s;a;test')" {
+			t.Errorf("unexpected statement 0: %q", stmts[0])
+		}
+		if stmts[1] != "INSERT INTO t2 VALUES ('another;''quote;test')" {
+			t.Errorf("unexpected statement 1: %q", stmts[1])
+		}
+	})
+
+	t.Run("semicolon in double-quoted identifier", func(t *testing.T) {
+		sql := `CREATE TABLE "my;table" (id INT); SELECT * FROM "my;table";`
+		stmts := sqlstorage.SplitSQLStatements(sql)
+		if len(stmts) != 2 {
+			t.Fatalf("expected 2 statements, got %d: %v", len(stmts), stmts)
+		}
+		if stmts[0] != `CREATE TABLE "my;table" (id INT)` {
+			t.Errorf("unexpected statement 0: %q", stmts[0])
+		}
+	})
+
+	t.Run("single-line comments with semicolons", func(t *testing.T) {
+		sql := `
+-- Line comment with ; semicolon
+CREATE TABLE a (id INT);
+-- Another comment; with semicolon
+CREATE TABLE b (id INT);
+`
+		stmts := sqlstorage.SplitSQLStatements(sql)
+		if len(stmts) != 2 {
+			t.Fatalf("expected 2 statements, got %d: %v", len(stmts), stmts)
+		}
+		if stmts[0] != "CREATE TABLE a (id INT)" {
+			t.Errorf("unexpected statement 0: %q", stmts[0])
+		}
+		if stmts[1] != "CREATE TABLE b (id INT)" {
+			t.Errorf("unexpected statement 1: %q", stmts[1])
+		}
+	})
+
+	t.Run("block comments with semicolons", func(t *testing.T) {
+		sql := `
+/* Multi-line block comment
+   with ; semicolons ; inside */
+CREATE TABLE a (id INT);
+/* Another comment; */ CREATE TABLE b (id INT);
+`
+		stmts := sqlstorage.SplitSQLStatements(sql)
+		if len(stmts) != 2 {
+			t.Fatalf("expected 2 statements, got %d: %v", len(stmts), stmts)
+		}
+		if stmts[0] != "CREATE TABLE a (id INT)" {
+			t.Errorf("unexpected statement 0: %q", stmts[0])
+		}
+		if stmts[1] != "CREATE TABLE b (id INT)" {
+			t.Errorf("unexpected statement 1: %q", stmts[1])
+		}
+	})
+
+	t.Run("empty statements, consecutive semicolons, whitespace", func(t *testing.T) {
+		sql := ` ;;;   ;  CREATE TABLE a (id INT); ; ; `
+		stmts := sqlstorage.SplitSQLStatements(sql)
+		if len(stmts) != 1 {
+			t.Fatalf("expected 1 statement, got %d: %v", len(stmts), stmts)
+		}
+		if stmts[0] != "CREATE TABLE a (id INT)" {
+			t.Errorf("unexpected statement 0: %q", stmts[0])
+		}
+	})
+
+	t.Run("statement without trailing semicolon", func(t *testing.T) {
+		sql := "CREATE TABLE a (id INT); CREATE TABLE b (id INT)"
+		stmts := sqlstorage.SplitSQLStatements(sql)
+		if len(stmts) != 2 {
+			t.Fatalf("expected 2 statements, got %d: %v", len(stmts), stmts)
+		}
+		if stmts[1] != "CREATE TABLE b (id INT)" {
+			t.Errorf("unexpected statement 1: %q", stmts[1])
+		}
+	})
+}
+
