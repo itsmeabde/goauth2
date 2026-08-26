@@ -60,6 +60,8 @@ var (
 	ErrUnauthorizedClient   = &OAuthError{Err: "unauthorized_client", StatusCode: http.StatusBadRequest}
 	ErrUnsupportedGrantType = &OAuthError{Err: "unsupported_grant_type", StatusCode: http.StatusBadRequest}
 	ErrInvalidScope         = &OAuthError{Err: "invalid_scope", StatusCode: http.StatusBadRequest}
+	ErrInvalidToken         = &OAuthError{Err: "invalid_token", StatusCode: http.StatusUnauthorized}
+	ErrInsufficientScope    = &OAuthError{Err: "insufficient_scope", StatusCode: http.StatusForbidden}
 	ErrServerError          = &OAuthError{Err: "server_error", StatusCode: http.StatusInternalServerError}
 )
 
