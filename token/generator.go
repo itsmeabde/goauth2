@@ -68,7 +68,7 @@ func (c *TokenClaims) UnmarshalJSON(data []byte) error {
 		}
 	}
 
-	if c.UserID == "" && c.Subject != "" {
+	if c.UserID == "" && c.Subject != "" && c.Subject != c.ClientID {
 		c.UserID = c.Subject
 	}
 

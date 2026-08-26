@@ -157,6 +157,9 @@ func TestJWTEngine_ClientCredentialsSubject(t *testing.T) {
 	if claims.ClientID != "m2m-client" {
 		t.Errorf("expected ClientID to be 'm2m-client', got %q", claims.ClientID)
 	}
+	if claims.UserID != "" {
+		t.Errorf("expected UserID to be empty for client credentials grant, got %q", claims.UserID)
+	}
 }
 
 func TestJWTEngine_AudienceValidation(t *testing.T) {
