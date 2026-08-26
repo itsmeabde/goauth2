@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itsmeabde/goauth2"
 	"github.com/itsmeabde/goauth2/storage"
 	"github.com/itsmeabde/goauth2/token"
 )
@@ -43,7 +42,7 @@ func (g *ClientCredentialsGrant) HandleToken(ctx context.Context, req *TokenRequ
 	grantedScope := req.Scope
 	if grantedScope != "" {
 		if !client.HasScope(grantedScope) {
-			return nil, goauth2.ErrInvalidScope.WithDescription("requested scope exceeds client allowed scopes")
+			return nil, ErrInvalidScope.WithDescription("requested scope exceeds client allowed scopes")
 		}
 	} else if len(client.Scopes) > 0 {
 		grantedScope = strings.Join(client.Scopes, " ")
@@ -59,7 +58,7 @@ func (g *ClientCredentialsGrant) HandleToken(ctx context.Context, req *TokenRequ
 
 	accessToken, tokenID, err := g.tokenGen.GenerateAccessToken(ctx, tokenData)
 	if err != nil {
-		return nil, goauth2.ErrServerError.WithDescription("failed to generate access token")
+		return nil, ErrServerError.WithDescription("failed to generate access token")
 	}
 
 	// Save token in store
@@ -76,7 +75,7 @@ func (g *ClientCredentialsGrant) HandleToken(ctx context.Context, req *TokenRequ
 	}
 
 	if err := g.store.SaveToken(ctx, tokenRecord); err != nil {
-		return nil, goauth2.ErrServerError.WithDescription("failed to save token")
+		return nil, ErrServerError.WithDescription("failed to save token")
 	}
 
 	return &TokenResponse{

@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/itsmeabde/goauth2"
 	"github.com/itsmeabde/goauth2/storage"
 	"github.com/itsmeabde/goauth2/token"
 )
@@ -37,7 +36,7 @@ func (g *RefreshTokenGrant) GrantType() string {
 // HandleToken processes a refresh token token request.
 func (g *RefreshTokenGrant) HandleToken(ctx context.Context, req *TokenRequest) (*TokenResponse, error) {
 	if req.RefreshToken == "" {
-		return nil, goauth2.ErrInvalidRequest.WithDescription("refresh_token is required")
+		return nil, ErrInvalidRequest.WithDescription("refresh_token is required")
 	}
 
 	// Authenticate client (public clients are allowed)
@@ -49,27 +48,27 @@ func (g *RefreshTokenGrant) HandleToken(ctx context.Context, req *TokenRequest) 
 	// Retrieve stored token by refresh token
 	storedToken, err := g.store.GetTokenByRefresh(ctx, req.RefreshToken)
 	if err != nil || storedToken == nil {
-		return nil, goauth2.ErrInvalidGrant.WithDescription("invalid refresh token")
+		return nil, ErrInvalidGrant.WithDescription("invalid refresh token")
 	}
 
 	if storedToken.IsRevoked {
-		return nil, goauth2.ErrInvalidGrant.WithDescription("refresh token has been revoked")
+		return nil, ErrInvalidGrant.WithDescription("refresh token has been revoked")
 	}
 
 	if storedToken.IsRefreshExpired() {
-		return nil, goauth2.ErrInvalidGrant.WithDescription("refresh token has expired")
+		return nil, ErrInvalidGrant.WithDescription("refresh token has expired")
 	}
 
 	// Validate client binding
 	if storedToken.ClientID != client.ID {
-		return nil, goauth2.ErrInvalidGrant.WithDescription("refresh token was issued to a different client")
+		return nil, ErrInvalidGrant.WithDescription("refresh token was issued to a different client")
 	}
 
 	// Handle scope (narrowing permitted, expanding rejected)
 	grantedScope := storedToken.Scope
 	if req.Scope != "" {
 		if !isScopeSubset(req.Scope, storedToken.Scope) {
-			return nil, goauth2.ErrInvalidScope.WithDescription("requested scope exceeds originally granted scope")
+			return nil, ErrInvalidScope.WithDescription("requested scope exceeds originally granted scope")
 		}
 		grantedScope = req.Scope
 	}
@@ -84,7 +83,7 @@ func (g *RefreshTokenGrant) HandleToken(ctx context.Context, req *TokenRequest) 
 
 	accessToken, tokenID, err := g.tokenGen.GenerateAccessToken(ctx, tokenData)
 	if err != nil {
-		return nil, goauth2.ErrServerError.WithDescription("failed to generate access token")
+		return nil, ErrServerError.WithDescription("failed to generate access token")
 	}
 
 	now := time.Now().UTC()
@@ -100,12 +99,12 @@ func (g *RefreshTokenGrant) HandleToken(ctx context.Context, req *TokenRequest) 
 		}
 		newRefreshToken, err := g.tokenGen.GenerateRefreshToken(ctx, refreshTokenData)
 		if err != nil {
-			return nil, goauth2.ErrServerError.WithDescription("failed to generate refresh token")
+			return nil, ErrServerError.WithDescription("failed to generate refresh token")
 		}
 
 		// Revoke old refresh token
 		if err := g.store.RevokeRefreshToken(ctx, req.RefreshToken); err != nil {
-			return nil, goauth2.ErrServerError.WithDescription("failed to revoke old refresh token")
+			return nil, ErrServerError.WithDescription("failed to revoke old refresh token")
 		}
 
 		finalRefreshToken = newRefreshToken
@@ -129,7 +128,7 @@ func (g *RefreshTokenGrant) HandleToken(ctx context.Context, req *TokenRequest) 
 		}
 
 		if err := g.store.SaveToken(ctx, tokenRecord); err != nil {
-			return nil, goauth2.ErrServerError.WithDescription("failed to save token")
+			return nil, ErrServerError.WithDescription("failed to save token")
 		}
 	} else {
 		finalRefreshToken = req.RefreshToken
@@ -148,7 +147,7 @@ func (g *RefreshTokenGrant) HandleToken(ctx context.Context, req *TokenRequest) 
 		}
 
 		if err := g.store.SaveToken(ctx, tokenRecord); err != nil {
-			return nil, goauth2.ErrServerError.WithDescription("failed to save token")
+			return nil, ErrServerError.WithDescription("failed to save token")
 		}
 	}
 
@@ -160,3 +159,4 @@ func (g *RefreshTokenGrant) HandleToken(ctx context.Context, req *TokenRequest) 
 		ExpiresIn:    int64(g.accessTTL.Seconds()),
 	}, nil
 }
+

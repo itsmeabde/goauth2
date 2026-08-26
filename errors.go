@@ -63,6 +63,10 @@ var (
 	ErrServerError          = &OAuthError{Err: "server_error", StatusCode: http.StatusInternalServerError}
 )
 
+type jsonErrorWriter interface {
+	WriteJSON(w http.ResponseWriter)
+}
+
 // WriteError inspects err: if it is an *OAuthError (or wraps one), it writes it directly.
 // Otherwise, it wraps err as an ErrServerError with the error's message as description.
 func WriteError(w http.ResponseWriter, err error) {
@@ -71,5 +75,11 @@ func WriteError(w http.ResponseWriter, err error) {
 		oauthErr.WriteJSON(w)
 		return
 	}
+	var writer jsonErrorWriter
+	if errors.As(err, &writer) {
+		writer.WriteJSON(w)
+		return
+	}
 	ErrServerError.WithDescription(err.Error()).WriteJSON(w)
 }
+

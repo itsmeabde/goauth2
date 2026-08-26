@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"time"
 
-	"github.com/itsmeabde/goauth2"
 	"github.com/itsmeabde/goauth2/storage"
 	"github.com/itsmeabde/goauth2/token"
 )
@@ -38,7 +37,7 @@ func (g *AuthorizationCodeGrant) GrantType() string {
 // HandleToken processes an authorization code token request.
 func (g *AuthorizationCodeGrant) HandleToken(ctx context.Context, req *TokenRequest) (*TokenResponse, error) {
 	if req.Code == "" {
-		return nil, goauth2.ErrInvalidRequest.WithDescription("code is required")
+		return nil, ErrInvalidRequest.WithDescription("code is required")
 	}
 
 	// Authenticate client (public clients are allowed)
@@ -50,36 +49,36 @@ func (g *AuthorizationCodeGrant) HandleToken(ctx context.Context, req *TokenRequ
 	// Atomically retrieve and consume authorization code
 	authCode, err := g.store.GetAndConsumeAuthCode(ctx, req.Code)
 	if err != nil {
-		return nil, goauth2.ErrInvalidGrant.WithDescription("invalid or expired authorization code")
+		return nil, ErrInvalidGrant.WithDescription("invalid or expired authorization code")
 	}
 
 	if authCode.IsExpired() {
-		return nil, goauth2.ErrInvalidGrant.WithDescription("authorization code has expired")
+		return nil, ErrInvalidGrant.WithDescription("authorization code has expired")
 	}
 
 	// Validate client binding
 	if authCode.ClientID != client.ID {
-		return nil, goauth2.ErrInvalidGrant.WithDescription("authorization code was issued to a different client")
+		return nil, ErrInvalidGrant.WithDescription("authorization code was issued to a different client")
 	}
 
 	// Validate redirect URI
 	if authCode.RedirectURI != "" || req.RedirectURI != "" {
 		if authCode.RedirectURI != req.RedirectURI {
-			return nil, goauth2.ErrInvalidGrant.WithDescription("redirect_uri mismatch")
+			return nil, ErrInvalidGrant.WithDescription("redirect_uri mismatch")
 		}
 	}
 
 	// Verify PKCE if code challenge is present or client is public
 	if authCode.CodeChallenge != "" {
 		if req.CodeVerifier == "" {
-			return nil, goauth2.ErrInvalidGrant.WithDescription("code_verifier is required for PKCE")
+			return nil, ErrInvalidGrant.WithDescription("code_verifier is required for PKCE")
 		}
 
 		if err := verifyPKCE(req.CodeVerifier, authCode.CodeChallenge, authCode.CodeChallengeMethod); err != nil {
 			return nil, err
 		}
 	} else if client.IsPublic {
-		return nil, goauth2.ErrInvalidGrant.WithDescription("PKCE is required for public clients")
+		return nil, ErrInvalidGrant.WithDescription("PKCE is required for public clients")
 	}
 
 	// Generate access token
@@ -92,7 +91,7 @@ func (g *AuthorizationCodeGrant) HandleToken(ctx context.Context, req *TokenRequ
 
 	accessToken, tokenID, err := g.tokenGen.GenerateAccessToken(ctx, tokenData)
 	if err != nil {
-		return nil, goauth2.ErrServerError.WithDescription("failed to generate access token")
+		return nil, ErrServerError.WithDescription("failed to generate access token")
 	}
 
 	// Generate refresh token if refreshTTL > 0
@@ -106,7 +105,7 @@ func (g *AuthorizationCodeGrant) HandleToken(ctx context.Context, req *TokenRequ
 		}
 		refreshToken, err = g.tokenGen.GenerateRefreshToken(ctx, refreshTokenData)
 		if err != nil {
-			return nil, goauth2.ErrServerError.WithDescription("failed to generate refresh token")
+			return nil, ErrServerError.WithDescription("failed to generate refresh token")
 		}
 	}
 
@@ -131,7 +130,7 @@ func (g *AuthorizationCodeGrant) HandleToken(ctx context.Context, req *TokenRequ
 	}
 
 	if err := g.store.SaveToken(ctx, tokenRecord); err != nil {
-		return nil, goauth2.ErrServerError.WithDescription("failed to save token")
+		return nil, ErrServerError.WithDescription("failed to save token")
 	}
 
 	return &TokenResponse{
@@ -150,15 +149,15 @@ func verifyPKCE(verifier, challenge, method string) error {
 		h := sha256.Sum256([]byte(verifier))
 		computed := base64.RawURLEncoding.EncodeToString(h[:])
 		if subtle.ConstantTimeCompare([]byte(computed), []byte(challenge)) != 1 {
-			return goauth2.ErrInvalidGrant.WithDescription("invalid code_verifier")
+			return ErrInvalidGrant.WithDescription("invalid code_verifier")
 		}
 		return nil
 	case "plain":
 		if subtle.ConstantTimeCompare([]byte(verifier), []byte(challenge)) != 1 {
-			return goauth2.ErrInvalidGrant.WithDescription("invalid code_verifier")
+			return ErrInvalidGrant.WithDescription("invalid code_verifier")
 		}
 		return nil
 	default:
-		return goauth2.ErrInvalidGrant.WithDescription("unsupported code_challenge_method")
+		return ErrInvalidGrant.WithDescription("unsupported code_challenge_method")
 	}
 }
