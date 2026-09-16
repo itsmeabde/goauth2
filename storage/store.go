@@ -32,9 +32,10 @@ type TokenStore interface {
 	RevokeRefreshToken(ctx context.Context, refreshToken string) error
 }
 
-// Store unifies ClientStore, AuthCodeStore, and TokenStore interfaces.
+// Store unifies ClientStore, AuthCodeStore, and TokenStore interfaces, along with maintenance methods.
 type Store interface {
 	ClientStore
 	AuthCodeStore
 	TokenStore
+	CleanExpired(ctx context.Context) (int64, error)
 }

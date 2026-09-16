@@ -498,3 +498,72 @@ CREATE TABLE a (id INT);
 	})
 }
 
+func TestSQLStore_CleanExpired(t *testing.T) {
+	db, store := setupTestDB(t)
+	defer db.Close()
+
+	ctx := context.Background()
+
+	// 1. Expired and valid auth codes
+	_ = store.SaveAuthCode(ctx, &storage.AuthCode{
+		Code:        "sql-code-exp",
+		ClientID:    "c1",
+		UserID:      "u1",
+		RedirectURI: "https://app.com/cb",
+		ExpiresAt:   time.Now().UTC().Add(-5 * time.Minute),
+		CreatedAt:   time.Now().UTC().Add(-10 * time.Minute),
+	})
+	_ = store.SaveAuthCode(ctx, &storage.AuthCode{
+		Code:        "sql-code-valid",
+		ClientID:    "c1",
+		UserID:      "u1",
+		RedirectURI: "https://app.com/cb",
+		ExpiresAt:   time.Now().UTC().Add(5 * time.Minute),
+		CreatedAt:   time.Now().UTC(),
+	})
+
+	// 2. Expired and valid tokens
+	_ = store.SaveToken(ctx, &storage.Token{
+		AccessTokenID:    "sql-tok-exp",
+		RefreshToken:     "sql-ref-exp",
+		ClientID:         "c1",
+		TokenType:        "Bearer",
+		AccessExpiresAt:  time.Now().UTC().Add(-2 * time.Hour),
+		RefreshExpiresAt: time.Now().UTC().Add(-1 * time.Hour),
+		CreatedAt:        time.Now().UTC().Add(-3 * time.Hour),
+	})
+	_ = store.SaveToken(ctx, &storage.Token{
+		AccessTokenID:    "sql-tok-valid",
+		RefreshToken:     "sql-ref-valid",
+		ClientID:         "c1",
+		TokenType:        "Bearer",
+		AccessExpiresAt:  time.Now().UTC().Add(1 * time.Hour),
+		RefreshExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+		CreatedAt:        time.Now().UTC(),
+	})
+
+	purged, err := store.CleanExpired(ctx)
+	if err != nil {
+		t.Fatalf("CleanExpired failed: %v", err)
+	}
+	if purged != 2 {
+		t.Errorf("expected 2 purged records, got %d", purged)
+	}
+
+	// Verify expired records gone
+	if _, err := store.GetAndConsumeAuthCode(ctx, "sql-code-exp"); err != storage.ErrNotFound {
+		t.Errorf("expected ErrNotFound for expired auth code, got %v", err)
+	}
+	if _, err := store.GetTokenByAccess(ctx, "sql-tok-exp"); err != storage.ErrNotFound {
+		t.Errorf("expected ErrNotFound for expired token, got %v", err)
+	}
+
+	// Verify valid records intact
+	if _, err := store.GetAndConsumeAuthCode(ctx, "sql-code-valid"); err != nil {
+		t.Errorf("expected valid auth code to remain, got %v", err)
+	}
+	if _, err := store.GetTokenByAccess(ctx, "sql-tok-valid"); err != nil {
+		t.Errorf("expected valid token to remain, got %v", err)
+	}
+}
+

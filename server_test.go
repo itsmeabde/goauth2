@@ -486,9 +486,23 @@ func TestHandleIntrospect(t *testing.T) {
 		}
 	})
 
+	t.Run("unauthenticated client rejected", func(t *testing.T) {
+		form := url.Values{}
+		form.Set("token", "active-access-token-123")
+		req := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.HandleIntrospect(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 Unauthorized for unauthenticated introspect, got %d", rec.Code)
+		}
+	})
+
 	t.Run("missing token parameter", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader(""))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("client-introspect", "secret123")
 		rec := httptest.NewRecorder()
 		srv.HandleIntrospect(rec, req)
 
@@ -502,6 +516,7 @@ func TestHandleIntrospect(t *testing.T) {
 		form.Set("token", "active-access-token-123")
 		req := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("client-introspect", "secret123")
 		rec := httptest.NewRecorder()
 		srv.HandleIntrospect(rec, req)
 
@@ -533,6 +548,7 @@ func TestHandleIntrospect(t *testing.T) {
 		form.Set("token", "revoked-access-token-123")
 		req := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("client-introspect", "secret123")
 		rec := httptest.NewRecorder()
 		srv.HandleIntrospect(rec, req)
 
@@ -555,6 +571,7 @@ func TestHandleIntrospect(t *testing.T) {
 		form.Set("token", "unknown-token-xyz")
 		req := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("client-introspect", "secret123")
 		rec := httptest.NewRecorder()
 		srv.HandleIntrospect(rec, req)
 
@@ -577,7 +594,21 @@ func TestHandleRevoke(t *testing.T) {
 	srv, store, _, _ := setupTestServer(t)
 	ctx := context.Background()
 
-	// Save token
+	client1 := &storage.Client{
+		ID:       "client-1",
+		Secret:   "client-1-secret",
+		IsPublic: false,
+	}
+	_ = store.SaveClient(ctx, client1)
+
+	client2 := &storage.Client{
+		ID:       "client-2",
+		Secret:   "client-2-secret",
+		IsPublic: false,
+	}
+	_ = store.SaveClient(ctx, client2)
+
+	// Save token belonging to client-1
 	tokenRecord := &storage.Token{
 		AccessTokenID:   "token-to-revoke",
 		RefreshToken:    "refresh-to-revoke",
@@ -600,14 +631,49 @@ func TestHandleRevoke(t *testing.T) {
 		}
 	})
 
+	t.Run("unauthenticated client rejected", func(t *testing.T) {
+		form := url.Values{}
+		form.Set("token", "token-to-revoke")
+		req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.HandleRevoke(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 Unauthorized for unauthenticated revoke, got %d", rec.Code)
+		}
+	})
+
 	t.Run("missing token parameter", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(""))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("client-1", "client-1-secret")
 		rec := httptest.NewRecorder()
 		srv.HandleRevoke(rec, req)
 
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("expected 400 Bad Request, got %d", rec.Code)
+		}
+	})
+
+	t.Run("cross-client revocation denied per RFC 7009", func(t *testing.T) {
+		form := url.Values{}
+		form.Set("token", "token-to-revoke")
+		req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("client-2", "client-2-secret")
+		rec := httptest.NewRecorder()
+		srv.HandleRevoke(rec, req)
+
+		// RFC 7009: 200 OK is returned so callers cannot probe token existence
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for cross-client revocation, got %d", rec.Code)
+		}
+
+		// Token must NOT be revoked
+		tok, err := store.GetTokenByAccess(ctx, "token-to-revoke")
+		if err != nil || tok.IsRevoked {
+			t.Errorf("token should not have been revoked by client-2")
 		}
 	})
 
@@ -617,6 +683,7 @@ func TestHandleRevoke(t *testing.T) {
 		form.Set("token_type_hint", "access_token")
 		req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("client-1", "client-1-secret")
 		rec := httptest.NewRecorder()
 		srv.HandleRevoke(rec, req)
 
@@ -635,6 +702,7 @@ func TestHandleRevoke(t *testing.T) {
 		form.Set("token", "non-existent-token")
 		req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("client-1", "client-1-secret")
 		rec := httptest.NewRecorder()
 		srv.HandleRevoke(rec, req)
 
@@ -643,17 +711,10 @@ func TestHandleRevoke(t *testing.T) {
 		}
 	})
 
-	t.Run("revoke with client authentication", func(t *testing.T) {
-		client := &storage.Client{
-			ID:       "revoke-client",
-			Secret:   "revoke-secret",
-			IsPublic: false,
-		}
-		_ = store.SaveClient(ctx, client)
-
+	t.Run("revoke with bad client secret rejected", func(t *testing.T) {
 		form := url.Values{}
 		form.Set("token", "token-to-revoke")
-		form.Set("client_id", "revoke-client")
+		form.Set("client_id", "client-1")
 		form.Set("client_secret", "wrong-secret")
 		req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -846,6 +907,7 @@ func TestFullAuthCodeAndRefreshTokenFlow(t *testing.T) {
 	formIntrospect.Set("token", tokenResp.AccessToken)
 	reqIntro := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader(formIntrospect.Encode()))
 	reqIntro.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqIntro.SetBasicAuth("full-client", "full-secret")
 	recIntro := httptest.NewRecorder()
 	srv.HandleIntrospect(recIntro, reqIntro)
 
@@ -883,6 +945,7 @@ func TestFullAuthCodeAndRefreshTokenFlow(t *testing.T) {
 	formRevoke.Set("token", refreshedTokenResp.AccessToken)
 	reqRevoke := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(formRevoke.Encode()))
 	reqRevoke.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqRevoke.SetBasicAuth("full-client", "full-secret")
 	recRevoke := httptest.NewRecorder()
 	srv.HandleRevoke(recRevoke, reqRevoke)
 
@@ -891,12 +954,138 @@ func TestFullAuthCodeAndRefreshTokenFlow(t *testing.T) {
 	}
 
 	// Step 6: Verify introspection reports inactive for revoked token
+	formIntro2 := url.Values{}
+	formIntro2.Set("token", refreshedTokenResp.AccessToken)
+	reqIntro2 := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader(formIntro2.Encode()))
+	reqIntro2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqIntro2.SetBasicAuth("full-client", "full-secret")
 	recIntro2 := httptest.NewRecorder()
-	srv.HandleIntrospect(recIntro2, reqRevoke)
+	srv.HandleIntrospect(recIntro2, reqIntro2)
 	var introResp2 goauth2.IntrospectionResponse
 	_ = json.NewDecoder(recIntro2.Body).Decode(&introResp2)
 	if introResp2.Active {
 		t.Errorf("expected inactive token after revocation, got active=true")
+	}
+}
+
+func TestParsePostForm_Validation(t *testing.T) {
+	srv, _, _, _ := setupTestServer(t)
+
+	t.Run("wrong HTTP method GET", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/oauth/token", nil)
+		rec := httptest.NewRecorder()
+		srv.HandleToken(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request, got %d", rec.Code)
+		}
+	})
+
+	t.Run("invalid Content-Type application/json", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(`{"grant_type":"client_credentials"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.HandleToken(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request, got %d", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "Content-Type must be application/x-www-form-urlencoded") {
+			t.Errorf("expected Content-Type error description, got %s", rec.Body.String())
+		}
+	})
+
+	t.Run("payload exceeding 1MB limit", func(t *testing.T) {
+		largeVal := strings.Repeat("a", (1<<20)+1024)
+		form := url.Values{}
+		form.Set("grant_type", "client_credentials")
+		form.Set("large_field", largeVal)
+
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.HandleToken(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request on oversized body, got %d", rec.Code)
+		}
+	})
+}
+
+func TestHandleToken_MultipleClientAuth(t *testing.T) {
+	srv, _, _, _ := setupTestServer(t)
+
+	t.Run("basic auth and body client_secret rejected", func(t *testing.T) {
+		form := url.Values{}
+		form.Set("grant_type", "client_credentials")
+		form.Set("client_secret", "form-secret")
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("basic-client", "basic-secret")
+		rec := httptest.NewRecorder()
+
+		srv.HandleToken(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %d", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "multiple client authentication methods used") {
+			t.Errorf("expected 'multiple client authentication methods used', got %s", rec.Body.String())
+		}
+	})
+
+	t.Run("basic auth and conflicting body client_id rejected", func(t *testing.T) {
+		form := url.Values{}
+		form.Set("grant_type", "client_credentials")
+		form.Set("client_id", "different-client")
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("basic-client", "basic-secret")
+		rec := httptest.NewRecorder()
+
+		srv.HandleToken(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %d", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "multiple client credentials provided") {
+			t.Errorf("expected 'multiple client credentials provided', got %s", rec.Body.String())
+		}
+	})
+}
+
+func TestHandleAuthorize_NoUserIdFallback(t *testing.T) {
+	srv, store, _, _ := setupTestServer(t) // no UserAuthenticator configured
+
+	_ = store.SaveClient(context.Background(), &storage.Client{
+		ID:           "confidential-client",
+		RedirectURIs: []string{"https://app.example.com/callback"},
+		GrantTypes:   []string{"authorization_code"},
+	})
+
+	q := url.Values{}
+	q.Set("response_type", "code")
+	q.Set("client_id", "confidential-client")
+	q.Set("redirect_uri", "https://app.example.com/callback")
+	q.Set("user_id", "attacker-forged-user") // should NOT authenticate the user!
+
+	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
+	rec := httptest.NewRecorder()
+
+	srv.HandleAuthorize(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 when unauthenticated user provides user_id, got %d", rec.Code)
+	}
+
+	var errResp map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&errResp); err == nil {
+		if errResp["error"] != "invalid_request" {
+			t.Errorf("expected error 'invalid_request', got %v", errResp["error"])
+		}
+		if errResp["error_description"] != "user authentication required" {
+			t.Errorf("expected error_description 'user authentication required', got %v", errResp["error_description"])
+		}
 	}
 }
 

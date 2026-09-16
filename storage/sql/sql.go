@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/itsmeabde/goauth2/storage"
 )
@@ -618,3 +619,43 @@ func (s *SQLStore) RevokeRefreshToken(ctx context.Context, refreshToken string) 
 	_, err := s.db.ExecContext(ctx, query, true, refreshToken)
 	return err
 }
+
+// CleanExpired deletes expired authorization codes and expired tokens from the database.
+// It returns the total number of rows deleted.
+func (s *SQLStore) CleanExpired(ctx context.Context) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	now := time.Now().UTC()
+	var totalDeleted int64
+
+	// Delete expired auth codes
+	authCodeQuery := "DELETE FROM oauth2_auth_codes WHERE expires_at < ?"
+	if s.dialect == DialectPostgres {
+		authCodeQuery = "DELETE FROM oauth2_auth_codes WHERE expires_at < $1"
+	}
+	res1, err := s.db.ExecContext(ctx, authCodeQuery, now)
+	if err != nil {
+		return 0, fmt.Errorf("storage/sql: clean expired auth codes: %w", err)
+	}
+	if n, err := res1.RowsAffected(); err == nil {
+		totalDeleted += n
+	}
+
+	// Delete expired tokens: where access_expires_at is past AND (refresh_expires_at IS NULL OR refresh_expires_at < now)
+	tokenQuery := "DELETE FROM oauth2_tokens WHERE access_expires_at < ? AND (refresh_expires_at IS NULL OR refresh_expires_at < ?)"
+	if s.dialect == DialectPostgres {
+		tokenQuery = "DELETE FROM oauth2_tokens WHERE access_expires_at < $1 AND (refresh_expires_at IS NULL OR refresh_expires_at < $2)"
+	}
+	res2, err := s.db.ExecContext(ctx, tokenQuery, now, now)
+	if err != nil {
+		return totalDeleted, fmt.Errorf("storage/sql: clean expired tokens: %w", err)
+	}
+	if n, err := res2.RowsAffected(); err == nil {
+		totalDeleted += n
+	}
+
+	return totalDeleted, nil
+}
+

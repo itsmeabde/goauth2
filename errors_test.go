@@ -161,8 +161,8 @@ func TestWriteError_GenericError(t *testing.T) {
 	if body["error"] != "server_error" {
 		t.Errorf("expected error 'server_error', got %s", body["error"])
 	}
-	if body["error_description"] != "database connection failed" {
-		t.Errorf("expected error_description 'database connection failed', got %s", body["error_description"])
+	if body["error_description"] != "an internal server error occurred" {
+		t.Errorf("expected error_description 'an internal server error occurred', got %s", body["error_description"])
 	}
 }
 

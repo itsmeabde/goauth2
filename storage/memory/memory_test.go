@@ -266,3 +266,100 @@ func TestMemoryStore_ContextCancellation(t *testing.T) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestMemoryStore_CleanExpired(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewStore()
+
+	// 1. Expired and non-expired auth codes
+	_ = store.SaveAuthCode(ctx, &storage.AuthCode{
+		Code:      "code-exp",
+		ClientID:  "c1",
+		ExpiresAt: time.Now().UTC().Add(-1 * time.Minute),
+	})
+	_ = store.SaveAuthCode(ctx, &storage.AuthCode{
+		Code:      "code-valid",
+		ClientID:  "c1",
+		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
+	})
+
+	// 2. Expired and non-expired tokens
+	_ = store.SaveToken(ctx, &storage.Token{
+		AccessTokenID:    "tok-exp",
+		RefreshToken:     "ref-exp",
+		AccessExpiresAt:  time.Now().UTC().Add(-1 * time.Hour),
+		RefreshExpiresAt: time.Now().UTC().Add(-30 * time.Minute),
+	})
+	_ = store.SaveToken(ctx, &storage.Token{
+		AccessTokenID:    "tok-valid",
+		RefreshToken:     "ref-valid",
+		AccessExpiresAt:  time.Now().UTC().Add(1 * time.Hour),
+		RefreshExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+	})
+
+	purged, err := store.CleanExpired(ctx)
+	if err != nil {
+		t.Fatalf("CleanExpired failed: %v", err)
+	}
+	if purged != 2 {
+		t.Errorf("expected 2 purged items, got %d", purged)
+	}
+
+	// Verify code-exp is gone, code-valid remains
+	if _, err := store.GetAndConsumeAuthCode(ctx, "code-exp"); err != storage.ErrNotFound {
+		t.Errorf("expected ErrNotFound for cleaned auth code, got %v", err)
+	}
+	if _, err := store.GetAndConsumeAuthCode(ctx, "code-valid"); err != nil {
+		t.Errorf("expected valid auth code to remain, got %v", err)
+	}
+
+	// Verify tok-exp is gone, tok-valid remains
+	if _, err := store.GetTokenByAccess(ctx, "tok-exp"); err != storage.ErrNotFound {
+		t.Errorf("expected ErrNotFound for cleaned access token, got %v", err)
+	}
+	if _, err := store.GetTokenByRefresh(ctx, "ref-exp"); err != storage.ErrNotFound {
+		t.Errorf("expected ErrNotFound for cleaned refresh token, got %v", err)
+	}
+	if _, err := store.GetTokenByAccess(ctx, "tok-valid"); err != nil {
+		t.Errorf("expected valid token to remain, got %v", err)
+	}
+}
+
+func TestMemoryStore_ClientCloning(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewStore()
+
+	client := &storage.Client{
+		ID:           "c-clone",
+		Name:         "Original",
+		Scopes:       []string{"read"},
+		RedirectURIs: []string{"https://orig.com/cb"},
+	}
+	_ = store.SaveClient(ctx, client)
+
+	// Mutate external object
+	client.Name = "Mutated Externally"
+	client.Scopes[0] = "admin"
+	client.RedirectURIs[0] = "https://evil.com/cb"
+
+	fetched, err := store.GetClient(ctx, "c-clone")
+	if err != nil {
+		t.Fatalf("GetClient failed: %v", err)
+	}
+	if fetched.Name != "Original" {
+		t.Errorf("expected store to retain 'Original', got %s", fetched.Name)
+	}
+	if fetched.Scopes[0] != "read" {
+		t.Errorf("expected store to retain scope 'read', got %s", fetched.Scopes[0])
+	}
+	if fetched.RedirectURIs[0] != "https://orig.com/cb" {
+		t.Errorf("expected store to retain URI 'https://orig.com/cb', got %s", fetched.RedirectURIs[0])
+	}
+
+	// Mutate fetched object
+	fetched.Scopes[0] = "write"
+	fetched2, _ := store.GetClient(ctx, "c-clone")
+	if fetched2.Scopes[0] != "read" {
+		t.Errorf("modifying fetched client should not mutate internal store")
+	}
+}

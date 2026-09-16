@@ -1,6 +1,7 @@
 package goauth2
 
 import (
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -22,4 +23,5 @@ type Config struct {
 	AuthCodeTTL        time.Duration
 	RotateRefreshToken bool
 	UserAuthenticator  UserAuthenticator
+	Logger             *slog.Logger
 }

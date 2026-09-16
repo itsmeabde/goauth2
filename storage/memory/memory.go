@@ -29,6 +29,26 @@ func NewStore() *MemoryStore {
 	}
 }
 
+func cloneClient(c *storage.Client) *storage.Client {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	if c.RedirectURIs != nil {
+		cp.RedirectURIs = append([]string(nil), c.RedirectURIs...)
+	}
+	if c.GrantTypes != nil {
+		cp.GrantTypes = append([]string(nil), c.GrantTypes...)
+	}
+	if c.ResponseTypes != nil {
+		cp.ResponseTypes = append([]string(nil), c.ResponseTypes...)
+	}
+	if c.Scopes != nil {
+		cp.Scopes = append([]string(nil), c.Scopes...)
+	}
+	return &cp
+}
+
 // SaveClient stores or updates a client.
 func (s *MemoryStore) SaveClient(ctx context.Context, client *storage.Client) error {
 	if err := ctx.Err(); err != nil {
@@ -38,7 +58,7 @@ func (s *MemoryStore) SaveClient(ctx context.Context, client *storage.Client) er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.clients[client.ID] = client
+	s.clients[client.ID] = cloneClient(client)
 	return nil
 }
 
@@ -55,7 +75,7 @@ func (s *MemoryStore) GetClient(ctx context.Context, clientID string) (*storage.
 	if !ok {
 		return nil, storage.ErrNotFound
 	}
-	return client, nil
+	return cloneClient(client), nil
 }
 
 // SaveAuthCode stores an authorization code.
@@ -172,3 +192,39 @@ func (s *MemoryStore) RevokeRefreshToken(ctx context.Context, refreshToken strin
 	}
 	return nil
 }
+
+// CleanExpired removes expired authorization codes and expired tokens from memory.
+// It returns the total count of purged items.
+func (s *MemoryStore) CleanExpired(ctx context.Context) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().UTC()
+	var purged int64
+
+	for code, ac := range s.authCodes {
+		if now.After(ac.ExpiresAt) {
+			delete(s.authCodes, code)
+			purged++
+		}
+	}
+
+	for id, tok := range s.accessTok {
+		if now.After(tok.AccessExpiresAt) {
+			if tok.RefreshToken == "" || tok.RefreshExpiresAt.IsZero() || now.After(tok.RefreshExpiresAt) {
+				delete(s.accessTok, id)
+				if tok.RefreshToken != "" {
+					delete(s.refreshTok, tok.RefreshToken)
+				}
+				purged++
+			}
+		}
+	}
+
+	return purged, nil
+}
+

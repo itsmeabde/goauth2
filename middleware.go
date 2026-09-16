@@ -1,6 +1,7 @@
 package goauth2
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -45,7 +46,12 @@ func BearerAuth(validator token.TokenValidator, store storage.TokenStore) func(h
 				// If claims have an ID (jti) and store is present, check revocation / expiration
 				if store != nil && claims.ID != "" {
 					tok, err := store.GetTokenByAccess(r.Context(), claims.ID)
-					if err == nil && tok != nil {
+					if err != nil {
+						if !errors.Is(err, storage.ErrNotFound) {
+							WriteError(w, ErrServerError.WithDescription("failed to verify token revocation status"))
+							return
+						}
+					} else if tok != nil {
 						if tok.IsRevoked {
 							w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="token is revoked"`)
 							WriteError(w, ErrInvalidToken.WithDescription("token is revoked"))
@@ -61,7 +67,12 @@ func BearerAuth(validator token.TokenValidator, store storage.TokenStore) func(h
 			} else if store != nil {
 				// Try looking up opaque access token directly in store
 				tok, err := store.GetTokenByAccess(r.Context(), tokenStr)
-				if err == nil && tok != nil {
+				if err != nil {
+					if !errors.Is(err, storage.ErrNotFound) {
+						WriteError(w, ErrServerError.WithDescription("failed to verify token"))
+						return
+					}
+				} else if tok != nil {
 					if tok.IsRevoked {
 						w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="token is revoked"`)
 						WriteError(w, ErrInvalidToken.WithDescription("token is revoked"))

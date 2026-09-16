@@ -3,11 +3,13 @@ package goauth2_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
 	"github.com/itsmeabde/goauth2"
 	"github.com/itsmeabde/goauth2/storage"
 	"github.com/itsmeabde/goauth2/storage/memory"
@@ -437,4 +439,69 @@ func TestMiddleware_RequireScope(t *testing.T) {
 			t.Errorf("expected 200 OK, got %d", w.Code)
 		}
 	})
+}
+
+type errTokenStore struct{}
+
+func (e *errTokenStore) SaveToken(ctx context.Context, token *storage.Token) error {
+	return errors.New("db error")
+}
+func (e *errTokenStore) GetTokenByAccess(ctx context.Context, accessTokenID string) (*storage.Token, error) {
+	return nil, errors.New("database down")
+}
+func (e *errTokenStore) GetTokenByRefresh(ctx context.Context, refreshToken string) (*storage.Token, error) {
+	return nil, errors.New("database down")
+}
+func (e *errTokenStore) RevokeAccessToken(ctx context.Context, accessTokenID string) error {
+	return errors.New("db error")
+}
+func (e *errTokenStore) RevokeRefreshToken(ctx context.Context, refreshToken string) error {
+	return errors.New("db error")
+}
+
+func TestMiddleware_BearerAuth_StoreError_FailSecure(t *testing.T) {
+	jwtEngine, err := token.NewJWTEngine(token.JWTConfig{
+		SigningMethod: token.HS256,
+		SecretKey:     []byte("test-secret-key-that-is-32-bytes!"),
+		Issuer:        "https://auth.example.com",
+	})
+	if err != nil {
+		t.Fatalf("failed to create jwt engine: %v", err)
+	}
+
+	validJWT, _, err := jwtEngine.GenerateAccessToken(context.Background(), &token.TokenData{
+		ClientID:  "test-client",
+		UserID:    "test-user",
+		Scope:     "read",
+		ExpiresIn: 1 * time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("failed to generate access token: %v", err)
+	}
+
+	mockStore := &errTokenStore{}
+	nextExecuted := false
+	handler := goauth2.BearerAuth(jwtEngine, mockStore)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nextExecuted = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/protected", nil)
+	req.Header.Set("Authorization", "Bearer "+validJWT)
+	w := httptest.NewRecorder()
+
+	handler.ServeHTTP(w, req)
+
+	if nextExecuted {
+		t.Errorf("expected next handler NOT to be executed when store returns an internal error")
+	}
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 Internal Server Error (fail secure), got %d", w.Code)
+	}
+
+	var body map[string]string
+	_ = json.NewDecoder(w.Body).Decode(&body)
+	if body["error"] != "server_error" {
+		t.Errorf("expected error 'server_error', got %s", body["error"])
+	}
 }

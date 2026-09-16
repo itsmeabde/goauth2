@@ -1,6 +1,7 @@
 package goauth2
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"net/http"
@@ -74,6 +75,78 @@ func (s *Server) RegisterGrant(g grants.GrantHandler) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.grants[g.GrantType()] = g
+}
+
+func (s *Server) logError(ctx context.Context, msg string, err error, args ...any) {
+	if s.config.Logger != nil && err != nil {
+		allArgs := append([]any{"error", err}, args...)
+		s.config.Logger.ErrorContext(ctx, msg, allArgs...)
+	}
+}
+
+func (s *Server) logInfo(ctx context.Context, msg string, args ...any) {
+	if s.config.Logger != nil {
+		s.config.Logger.InfoContext(ctx, msg, args...)
+	}
+}
+
+// parsePostForm validates POST method, Content-Type, limits body size to 1 MB, and parses form data.
+func parsePostForm(w http.ResponseWriter, r *http.Request) error {
+	if r.Method != http.MethodPost {
+		return ErrInvalidRequest.WithDescription("method must be POST")
+	}
+
+	ct := r.Header.Get("Content-Type")
+	if !strings.HasPrefix(strings.ToLower(ct), "application/x-www-form-urlencoded") {
+		return ErrInvalidRequest.WithDescription("Content-Type must be application/x-www-form-urlencoded")
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MB cap
+	if err := r.ParseForm(); err != nil {
+		return ErrInvalidRequest.WithDescription("failed to parse request form")
+	}
+
+	return nil
+}
+
+// extractAndAuthenticateClient extracts and validates client credentials from Basic Auth or Form,
+// rejecting multiple auth methods per RFC 6749 §2.3.1.
+func (s *Server) extractAndAuthenticateClient(r *http.Request) (*storage.Client, error) {
+	clientID, clientSecret, hasBasic := r.BasicAuth()
+	formClientID := r.FormValue("client_id")
+	formClientSecret := r.FormValue("client_secret")
+
+	// RFC 6749 §2.3.1: The client MUST NOT use more than one authentication method in each request.
+	if hasBasic && formClientSecret != "" {
+		return nil, ErrInvalidRequest.WithDescription("multiple client authentication methods used")
+	}
+	if hasBasic && formClientID != "" && clientID != formClientID {
+		return nil, ErrInvalidRequest.WithDescription("multiple client credentials provided")
+	}
+
+	if !hasBasic || clientID == "" {
+		clientID = formClientID
+		clientSecret = formClientSecret
+	}
+
+	if clientID == "" {
+		return nil, ErrInvalidClient.WithDescription("client authentication required")
+	}
+
+	if s.store == nil {
+		return nil, ErrServerError.WithDescription("storage not configured")
+	}
+
+	client, err := s.store.GetClient(r.Context(), clientID)
+	if err != nil || client == nil {
+		return nil, ErrInvalidClient.WithDescription("invalid client")
+	}
+
+	if !client.IsPublic && !client.ValidateSecret(clientSecret) {
+		return nil, ErrInvalidClient.WithDescription("client authentication failed")
+	}
+
+	return client, nil
 }
 
 // ValidateAuthorizeRequest parses and validates an incoming OAuth2 authorization request.
@@ -225,6 +298,7 @@ func (s *Server) FinishAuthorize(w http.ResponseWriter, r *http.Request, req *Au
 func (s *Server) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	authReq, err := s.ValidateAuthorizeRequest(r)
 	if err != nil {
+		s.logError(r.Context(), "authorize request validation failed", err)
 		WriteError(w, err)
 		return
 	}
@@ -233,24 +307,23 @@ func (s *Server) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if s.config.UserAuthenticator != nil {
 		uid, err := s.config.UserAuthenticator(r)
 		if err != nil {
+			s.logError(r.Context(), "user authenticator failed", err)
 			WriteError(w, err)
 			return
 		}
 		userID = uid
-	} else {
-		if uid, ok := GetUserIDFromContext(r.Context()); ok {
-			userID = uid
-		} else if uid := r.FormValue("user_id"); uid != "" {
-			userID = uid
-		}
+	} else if uid, ok := GetUserIDFromContext(r.Context()); ok {
+		userID = uid
 	}
 
 	if userID == "" {
+		s.logInfo(r.Context(), "authorize request failed: unauthenticated user", "client_id", authReq.ClientID)
 		WriteError(w, ErrInvalidRequest.WithDescription("user authentication required"))
 		return
 	}
 
 	if err := s.FinishAuthorize(w, r, authReq, userID, authReq.Scope); err != nil {
+		s.logError(r.Context(), "failed to finish authorize", err, "client_id", authReq.ClientID, "user_id", userID)
 		WriteError(w, err)
 		return
 	}
@@ -258,20 +331,29 @@ func (s *Server) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 
 // HandleToken handles the token issuance endpoint (/oauth/token).
 func (s *Server) HandleToken(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		WriteError(w, ErrInvalidRequest.WithDescription("method must be POST"))
-		return
-	}
-
-	if err := r.ParseForm(); err != nil {
-		WriteError(w, ErrInvalidRequest.WithDescription("failed to parse request form"))
+	if err := parsePostForm(w, r); err != nil {
+		s.logError(r.Context(), "token request invalid form", err)
+		WriteError(w, err)
 		return
 	}
 
 	clientID, clientSecret, hasBasic := r.BasicAuth()
+	formClientID := r.FormValue("client_id")
+	formClientSecret := r.FormValue("client_secret")
+
+	// RFC 6749 §2.3.1: The client MUST NOT use more than one authentication method in each request.
+	if hasBasic && formClientSecret != "" {
+		WriteError(w, ErrInvalidRequest.WithDescription("multiple client authentication methods used"))
+		return
+	}
+	if hasBasic && formClientID != "" && clientID != formClientID {
+		WriteError(w, ErrInvalidRequest.WithDescription("multiple client credentials provided"))
+		return
+	}
+
 	if !hasBasic || clientID == "" {
-		clientID = r.FormValue("client_id")
-		clientSecret = r.FormValue("client_secret")
+		clientID = formClientID
+		clientSecret = formClientSecret
 	}
 
 	grantType := r.FormValue("grant_type")
@@ -285,6 +367,7 @@ func (s *Server) HandleToken(w http.ResponseWriter, r *http.Request) {
 	s.mu.RUnlock()
 
 	if !ok || handler == nil {
+		s.logInfo(r.Context(), "unsupported grant type requested", "grant_type", grantType)
 		WriteError(w, ErrUnsupportedGrantType.WithDescription("unsupported grant_type: "+grantType))
 		return
 	}
@@ -304,10 +387,12 @@ func (s *Server) HandleToken(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := handler.HandleToken(r.Context(), tokenReq)
 	if err != nil {
+		s.logError(r.Context(), "token grant processing failed", err, "grant_type", grantType, "client_id", clientID)
 		WriteError(w, err)
 		return
 	}
 
+	s.logInfo(r.Context(), "token issued successfully", "grant_type", grantType, "client_id", clientID)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -329,28 +414,17 @@ type IntrospectionResponse struct {
 
 // HandleIntrospect handles the token introspection endpoint (/oauth/introspect) according to RFC 7662.
 func (s *Server) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		WriteError(w, ErrInvalidRequest.WithDescription("method must be POST"))
+	if err := parsePostForm(w, r); err != nil {
+		s.logError(r.Context(), "introspect invalid form", err)
+		WriteError(w, err)
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
-		WriteError(w, ErrInvalidRequest.WithDescription("failed to parse form"))
+	client, err := s.extractAndAuthenticateClient(r)
+	if err != nil {
+		s.logError(r.Context(), "introspect client auth failed", err)
+		WriteError(w, err)
 		return
-	}
-
-	clientID, clientSecret, hasBasic := r.BasicAuth()
-	if !hasBasic || clientID == "" {
-		clientID = r.FormValue("client_id")
-		clientSecret = r.FormValue("client_secret")
-	}
-
-	if clientID != "" && s.store != nil {
-		client, err := s.store.GetClient(r.Context(), clientID)
-		if err != nil || client == nil || (!client.IsPublic && !client.ValidateSecret(clientSecret)) {
-			WriteError(w, ErrInvalidClient.WithDescription("client authentication failed"))
-			return
-		}
 	}
 
 	tokenStr := r.FormValue("token")
@@ -403,6 +477,7 @@ func (s *Server) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 				resp.Aud = claims.Audience[0]
 			}
 
+			s.logInfo(r.Context(), "token introspected (active)", "client_id", client.ID, "token_client_id", claims.ClientID)
 			writeJSON(w, http.StatusOK, resp)
 			return
 		}
@@ -452,6 +527,7 @@ func (s *Server) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 			Exp:       storedToken.RefreshExpiresAt.Unix(),
 			Iat:       storedToken.CreatedAt.Unix(),
 		}
+		s.logInfo(r.Context(), "refresh token introspected (active)", "client_id", client.ID, "token_client_id", storedToken.ClientID)
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -470,33 +546,23 @@ func (s *Server) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
 		Exp:       storedToken.AccessExpiresAt.Unix(),
 		Iat:       storedToken.CreatedAt.Unix(),
 	}
+	s.logInfo(r.Context(), "token introspected (active)", "client_id", client.ID, "token_client_id", storedToken.ClientID)
 	writeJSON(w, http.StatusOK, resp)
 }
 
 // HandleRevoke handles the token revocation endpoint (/oauth/revoke) according to RFC 7009.
 func (s *Server) HandleRevoke(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		WriteError(w, ErrInvalidRequest.WithDescription("method must be POST"))
+	if err := parsePostForm(w, r); err != nil {
+		s.logError(r.Context(), "revoke invalid form", err)
+		WriteError(w, err)
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
-		WriteError(w, ErrInvalidRequest.WithDescription("failed to parse form"))
+	client, err := s.extractAndAuthenticateClient(r)
+	if err != nil {
+		s.logError(r.Context(), "revoke client auth failed", err)
+		WriteError(w, err)
 		return
-	}
-
-	clientID, clientSecret, hasBasic := r.BasicAuth()
-	if !hasBasic || clientID == "" {
-		clientID = r.FormValue("client_id")
-		clientSecret = r.FormValue("client_secret")
-	}
-
-	if clientID != "" && s.store != nil {
-		client, err := s.store.GetClient(r.Context(), clientID)
-		if err != nil || client == nil || (!client.IsPublic && !client.ValidateSecret(clientSecret)) {
-			WriteError(w, ErrInvalidClient.WithDescription("client authentication failed"))
-			return
-		}
 	}
 
 	tokenStr := r.FormValue("token")
@@ -507,22 +573,59 @@ func (s *Server) HandleRevoke(w http.ResponseWriter, r *http.Request) {
 
 	tokenTypeHint := r.FormValue("token_type_hint")
 
+	// RFC 7009 §2.1: The authorization server verifies whether the token was issued to the client making the revocation request.
+	// If the token was not issued to the client, the authorization server SHOULD NOT revoke the token and SHOULD respond with HTTP status code 200.
 	if s.store != nil {
+		var targetToken *storage.Token
 		if tokenTypeHint == "refresh_token" {
-			_ = s.store.RevokeRefreshToken(r.Context(), tokenStr)
-			_ = s.store.RevokeAccessToken(r.Context(), tokenStr)
-		} else if tokenTypeHint == "access_token" {
-			_ = s.store.RevokeAccessToken(r.Context(), tokenStr)
-			_ = s.store.RevokeRefreshToken(r.Context(), tokenStr)
+			if tok, err := s.store.GetTokenByRefresh(r.Context(), tokenStr); err == nil && tok != nil {
+				targetToken = tok
+			} else if tok, err := s.store.GetTokenByAccess(r.Context(), tokenStr); err == nil && tok != nil {
+				targetToken = tok
+			}
 		} else {
-			_ = s.store.RevokeAccessToken(r.Context(), tokenStr)
-			_ = s.store.RevokeRefreshToken(r.Context(), tokenStr)
+			if tok, err := s.store.GetTokenByAccess(r.Context(), tokenStr); err == nil && tok != nil {
+				targetToken = tok
+			} else if tok, err := s.store.GetTokenByRefresh(r.Context(), tokenStr); err == nil && tok != nil {
+				targetToken = tok
+			}
 		}
 
+		var jwtClientID string
+		var jwtTokenID string
 		if s.config.TokenValidator != nil {
-			if claims, err := s.config.TokenValidator.ValidateAccessToken(r.Context(), tokenStr); err == nil && claims != nil && claims.ID != "" {
-				_ = s.store.RevokeAccessToken(r.Context(), claims.ID)
+			if claims, err := s.config.TokenValidator.ValidateAccessToken(r.Context(), tokenStr); err == nil && claims != nil {
+				jwtClientID = claims.ClientID
+				jwtTokenID = claims.ID
 			}
+		}
+
+		shouldRevoke := true
+		if targetToken != nil {
+			if targetToken.ClientID != client.ID {
+				shouldRevoke = false
+				s.logInfo(r.Context(), "revoke ignored: token issued to different client", "request_client_id", client.ID, "token_client_id", targetToken.ClientID)
+			}
+		} else if jwtClientID != "" {
+			if jwtClientID != client.ID {
+				shouldRevoke = false
+				s.logInfo(r.Context(), "revoke ignored: jwt issued to different client", "request_client_id", client.ID, "jwt_client_id", jwtClientID)
+			}
+		}
+
+		if shouldRevoke {
+			if tokenTypeHint == "refresh_token" {
+				_ = s.store.RevokeRefreshToken(r.Context(), tokenStr)
+				_ = s.store.RevokeAccessToken(r.Context(), tokenStr)
+			} else {
+				_ = s.store.RevokeAccessToken(r.Context(), tokenStr)
+				_ = s.store.RevokeRefreshToken(r.Context(), tokenStr)
+			}
+
+			if jwtTokenID != "" {
+				_ = s.store.RevokeAccessToken(r.Context(), jwtTokenID)
+			}
+			s.logInfo(r.Context(), "token revoked successfully", "client_id", client.ID)
 		}
 	}
 
